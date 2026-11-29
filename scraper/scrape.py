@@ -30,6 +30,7 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
 }
 ISTORIC_ZILE = 60
+PASTRARE_ZILE = 7  # cat timp aratam preturile unui magazin care nu raspunde
 
 session = requests.Session()
 session.headers.update(HEADERS)
@@ -106,16 +107,21 @@ def fetch(url, as_json=False):
     if not allowed(url):
         raise PermissionError("blocat de robots.txt")
     for attempt in range(3):
+        wait = 5 * (attempt + 1)
         try:
             r = session.get(url, timeout=30)
             if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                # 429 = prea multe cereri: asteptam cat cere magazinul (Retry-After), maxim 2 minute
+                if r.status_code == 429:
+                    ra = r.headers.get("Retry-After", "")
+                    wait = min(int(ra), 120) if ra.isdigit() else 30 * (attempt + 1)
                 raise requests.ConnectionError(f"HTTP {r.status_code}")
             r.raise_for_status()
             return r.json() if as_json else r.text
         except (requests.ConnectionError, requests.Timeout):
             if attempt == 2:
                 raise
-            time.sleep(5 * (attempt + 1))
+            time.sleep(wait)
 
 
 # ---------- extractoare ----------
@@ -278,7 +284,7 @@ def check_alert(produse, prag):
     """Scrie alerta.txt (pentru email) cu produsele sub prag care nu au mai fost anuntate la acest pret."""
     vechi = load_json(DATA / "alerte.json", {})
     sub = {p["id"]: p for p in produse if p["pret"] < prag}
-    noi = [p for k, p in sub.items() if k not in vechi or p["pret"] < vechi[k]]
+    noi = [p for k, p in sub.items() if (k not in vechi or p["pret"] < vechi[k]) and "din_data" not in p]
     # tinem minte doar ce e inca sub prag, ca o scadere viitoare sub prag sa fie anuntata din nou
     (DATA / "alerte.json").write_text(json.dumps({k: p["pret"] for k, p in sub.items()}), encoding="utf-8")
     alert_file = ROOT / "alerta.txt"
@@ -357,6 +363,19 @@ def main():
         stare.append({"id": store["id"], "nume": store["name"], "url": store["base"],
                       "produse": found, "erori": err, "ultima_eroare": last_err})
 
+    # magazinul a picat complet (blocaj, eroare): pastram ultimele lui preturi, cel mult PASTRARE_ZILE,
+    # marcate cu data, ca site-ul sa nu ramana gol; nu dau alerte si nu intra in istoric
+    anterior = load_json(DATA / "oferte.json", {}) if not (args.magazine or args.cautari) else {}
+    vechi, data_anterioara = anterior.get("produse", []), anterior.get("actualizat", today)[:10]
+    cutoff_vechi = (now - timedelta(days=PASTRARE_ZILE)).strftime("%Y-%m-%d")
+    picate = {st["id"] for st in stare if st["erori"] and not st["produse"]}
+    pastrate = [p for p in vechi if p["magazin"] in picate and p["id"] not in produse
+                and p.get("din_data", data_anterioara) >= cutoff_vechi]
+    for p in pastrate:
+        p.setdefault("din_data", data_anterioara)
+    for st in stare:
+        st["pastrate"] = sum(1 for p in pastrate if p["magazin"] == st["id"])
+
     # istoric preturi + reducere calculata si din istoric (cand magazinul nu afiseaza pretul vechi)
     cutoff = (now - timedelta(days=ISTORIC_ZILE)).strftime("%Y-%m-%d")
     for key, p in produse.items():
@@ -381,14 +400,16 @@ def main():
         "magazine": stare,
         "cautari": terms,
         "alerta_pret": prag,
-        "produse": sorted(produse.values(), key=lambda p: p["pret"]),
+        "produse": sorted([*produse.values(), *pastrate], key=lambda p: p["pret"]),
     }
     if args.magazine or args.cautari:
         for p in rezultat["produse"][:15]:
             print(f"  -{p['reducere_pct']:>2}%  {p['pret']:>9.2f}  {p['magazin']:<9} {p['nume'][:70]}")
         print(f"Test: {len(produse)} produse (nu s-a salvat nimic).")
         return
-    if not produse:
+    if pastrate:
+        print(f"Pastrate din scanarea anterioara: {len(pastrate)} produse ({', '.join(sorted(picate))}).")
+    if not produse and not pastrate:
         print("Nu s-a gasit niciun produs; datele vechi raman neschimbate.")
         sys.exit(1)
     (DATA / "oferte.json").write_text(json.dumps(rezultat, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

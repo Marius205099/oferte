@@ -23,13 +23,13 @@ async function init() {
   prag = data.alerta_pret;
   data.magazine.forEach((m) => (storeNames[m.id] = m.nume));
   const d = new Date(data.actualizat);
-  $("meta").textContent = `${prag ? `alertă email sub ${prag} lei · ` : ""}${all.length.toLocaleString("ro-RO")} produse din ${data.magazine.filter((m) => m.produse).length} magazine · actualizat ${d.toLocaleString("ro-RO", { dateStyle: "medium", timeStyle: "short" })}`;
+  $("meta").textContent = `${prag ? `alertă email sub ${prag} lei · ` : ""}${all.length.toLocaleString("ro-RO")} produse din ${data.magazine.filter((m) => m.produse || m.pastrate).length} magazine · actualizat ${d.toLocaleString("ro-RO", { dateStyle: "medium", timeStyle: "short" })}`;
 
-  $("stores").innerHTML = data.magazine.filter((m) => m.produse).map((m) =>
-    `<button type="button" class="chip" data-store="${esc(m.id)}" aria-pressed="false">${esc(m.nume)}<small>${m.produse}</small></button>`).join("");
+  $("stores").innerHTML = data.magazine.filter((m) => m.produse || m.pastrate).map((m) =>
+    `<button type="button" class="chip" data-store="${esc(m.id)}" aria-pressed="false">${esc(m.nume)}<small>${m.produse + (m.pastrate || 0)}</small></button>`).join("");
   $("cat").innerHTML += data.cautari.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
   $("status").innerHTML = data.magazine.map((m) =>
-    `<li><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.nume)}</a>: ${m.produse} produse${m.erori ? ` · <span class="bad">${m.erori} erori (${esc(m.ultima_eroare)})</span>` : ""}</li>`).join("");
+    `<li><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.nume)}</a>: ${m.produse} produse${m.erori ? ` · <span class="bad">${m.erori} erori (${esc(m.ultima_eroare)})</span>` : ""}${m.pastrate ? ` · ${m.pastrate} prețuri păstrate din scanarea anterioară` : ""}</li>`).join("");
 
   readHash();
   render();
@@ -88,7 +88,7 @@ function card(p) {
       <span class="store">${esc(storeNames[p.magazin] || p.magazin)}</span>
       <span class="name">${esc(p.nume)}</span>
       <div class="prices"><span class="now">${lei(p.pret)}</span>${old}</div>
-      ${low}
+      ${low}${p.din_data ? `<span class="hint stale">Preț din ${new Date(p.din_data).toLocaleDateString("ro-RO")}; magazinul nu a răspuns azi</span>` : ""}
     </div></a>`;
 }
 
